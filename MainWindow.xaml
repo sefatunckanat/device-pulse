@@ -90,8 +90,15 @@
                             AutomationProperties.Name="Envanter panelini aç veya kapat"/>
                     <Button Content="Yenile" Command="{Binding RefreshCommand}" Margin="0,0,8,0"
                             AutomationProperties.Name="Cihaz listesini yenile"/>
-                    <Button Content="Günlüğü temizle" Command="{Binding ClearEventsCommand}"
+                    <Button Content="Günlüğü temizle" Command="{Binding ClearEventsCommand}" Margin="0,0,8,0"
                             AutomationProperties.Name="Olay günlüğünü temizle"/>
+                    <Button Content="İzlenenler"
+                            Click="OpenWatched_Click"
+                            Margin="0,0,8,0"
+                            AutomationProperties.Name="İzlenen cihazlar penceresini aç"/>
+                    <Button Content="Ayarlar"
+                            Click="OpenSettings_Click"
+                            AutomationProperties.Name="Ayarlar penceresini aç"/>
                 </StackPanel>
             </Grid>
         </Border>
@@ -368,6 +375,14 @@
                 Padding="12"
                 Visibility="{Binding HasWatchedDevices, Converter={StaticResource BoolToVis}}">
             <DockPanel>
+                <Button DockPanel.Dock="Right"
+                        Content="Yönet"
+                        Padding="10,4"
+                        FontSize="11"
+                        Margin="8,0,0,0"
+                        VerticalAlignment="Center"
+                        Click="OpenWatched_Click"
+                        AutomationProperties.Name="İzlenenleri yönet"/>
                 <TextBlock DockPanel.Dock="Left"
                            Text="İzlenenler"
                            FontWeight="SemiBold"

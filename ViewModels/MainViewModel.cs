@@ -61,6 +61,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private bool _hasWatchedDevices;
 
+    public event EventHandler<DeviceChangeRecord>? WatchedEventRaised;
+
+    /// <summary>
+    /// UI prompts for a custom watch name. Return null to cancel.
+    /// args: (originalDeviceName, suggestedDisplayName)
+    /// </summary>
+    public Func<string, string, string?>? PromptForWatchName { get; set; }
+
     public MainViewModel(DeviceMonitorService monitor)
     {
         _monitor = monitor;
@@ -75,6 +83,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _monitor.ChangeDetected += OnChangeDetected;
         _monitor.DevicesRefreshed += OnDevicesRefreshed;
         _monitor.StatusChanged += OnStatusChanged;
+
+        LoadPersistedWatches();
     }
 
     public void Start() => _monitor.Start();
@@ -159,7 +169,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             e.IsHighlighted = true;
             SelectedEvent = e;
             StartFlash(e.Device);
-            StatusText = $"İzlenen cihaz {e.KindLabel.ToLowerInvariant()}: {e.Title}";
+            var watchName = FindWatchDisplayName(e.Device) ?? e.Title;
+            StatusText = $"İzlenen cihaz {e.KindLabel.ToLowerInvariant()}: {watchName}";
+            WatchedEventRaised?.Invoke(this, e);
         }
         else if (e.Kind is DeviceEventKind.Connected or DeviceEventKind.Disconnected && SelectedEvent?.IsWatchedMatch != true)
         {
@@ -419,6 +431,49 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void LoadPersistedWatches()
+    {
+        foreach (var record in WatchStore.Load())
+        {
+            if (string.IsNullOrWhiteSpace(record.DeviceId))
+            {
+                continue;
+            }
+
+            WatchedDevices.Add(WatchedDevice.FromRecord(record));
+        }
+
+        HasWatchedDevices = WatchedDevices.Count > 0;
+        if (HasWatchedDevices)
+        {
+            StatusText = $"{WatchedDevices.Count} kayıtlı izleme yüklendi.";
+        }
+    }
+
+    public void PersistWatches()
+    {
+        foreach (var watch in WatchedDevices)
+        {
+            if (string.IsNullOrWhiteSpace(watch.DisplayName))
+            {
+                watch.DisplayName = watch.OriginalName;
+            }
+        }
+
+        WatchStore.Save(WatchedDevices);
+        HasWatchedDevices = WatchedDevices.Count > 0;
+    }
+
+    private string? FindWatchDisplayName(DeviceInfo? device)
+    {
+        if (device is null)
+        {
+            return null;
+        }
+
+        return WatchedDevices.FirstOrDefault(w => DeviceWatchMatcher.Matches(w, device))?.DisplayName;
+    }
+
     [RelayCommand]
     private void WatchDevice(DeviceInfo? device)
     {
@@ -427,10 +482,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var displayName = PromptForWatchName?.Invoke(device.Name, device.Name);
+        if (displayName is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            displayName = device.Name;
+        }
+
         var watch = new WatchedDevice
         {
             DeviceId = device.DeviceId,
-            Name = device.Name,
+            OriginalName = device.Name,
+            DisplayName = displayName.Trim(),
             VendorId = device.VendorId,
             ProductId = device.ProductId,
             PnpClass = device.PnpClass,
@@ -439,11 +506,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         };
 
         WatchedDevices.Add(watch);
-        HasWatchedDevices = WatchedDevices.Count > 0;
-        StatusText = $"İzleniyor: {device.Name}";
+        PersistWatches();
+        StatusText = $"İzleniyor: {watch.DisplayName}";
         SelectedDevice = device;
-        DetailTitle = $"★ İzleniyor · {device.Name}";
+        DetailTitle = $"★ İzleniyor · {watch.DisplayName}";
         DetailBody = BuildDeviceDetail(device) + Environment.NewLine + Environment.NewLine +
+                     $"Özel ad: {watch.DisplayName}" + Environment.NewLine +
                      "Bu cihaz (veya aynı port/eşleşme) girip çıkınca olay günlüğünde vurgulanacak.";
     }
 
@@ -472,10 +540,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             WatchedDevices.Remove(target);
         }
 
-        HasWatchedDevices = WatchedDevices.Count > 0;
-
         if (targets.Count > 0)
         {
+            PersistWatches();
             StatusText = $"İzleme bırakıldı: {device.Name}";
         }
     }
@@ -500,8 +567,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         WatchedDevices.Remove(watch);
-        HasWatchedDevices = WatchedDevices.Count > 0;
-        StatusText = $"İzleme bırakıldı: {watch.Name}";
+        PersistWatches();
+        StatusText = $"İzleme bırakıldı: {watch.DisplayName}";
     }
 
     [RelayCommand]
