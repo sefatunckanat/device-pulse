@@ -16,6 +16,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, bool> _expandedState = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _flashTimer;
     private List<DeviceInfo> _allDevices = [];
+    private bool _uiActive = true;
+    private bool _eventsViewDirty;
+    private bool _inventoryDirty;
 
     public ObservableCollection<DeviceChangeRecord> Events { get; } = [];
     public ObservableCollection<DeviceCategoryGroup> DeviceCategories { get; } = [];
@@ -33,6 +36,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     private bool _onlyInteresting = true;
+
+    [ObservableProperty]
+    private bool _onlyWatchedDevices;
 
     [ObservableProperty]
     private bool _isInventoryVisible = true;
@@ -84,12 +90,44 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _monitor.DevicesRefreshed += OnDevicesRefreshed;
         _monitor.StatusChanged += OnStatusChanged;
 
+        OnlyWatchedDevices = AppState.Settings.OnlyWatchedDevices;
         LoadPersistedWatches();
     }
 
     public void Start() => _monitor.Start();
 
     public void NotifyOsDeviceChange(string source) => _monitor.NotifyOsDeviceChange(source);
+
+    /// <summary>
+    /// Pencere görünürken tam UI güncelle; tepsideyken sadece veri/izleme güncelle.
+    /// </summary>
+    public void SetUiActive(bool active)
+    {
+        if (_uiActive == active)
+        {
+            return;
+        }
+
+        _uiActive = active;
+        _monitor.IsUiActive = active;
+
+        if (!active)
+        {
+            return;
+        }
+
+        if (_inventoryDirty)
+        {
+            RebuildCategories();
+            _inventoryDirty = false;
+        }
+
+        if (_eventsViewDirty)
+        {
+            EventsView.Refresh();
+            _eventsViewDirty = false;
+        }
+    }
 
     partial void OnSearchTextChanged(string value)
     {
@@ -105,8 +143,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnOnlyInterestingChanged(bool value) => EventsView.Refresh();
 
+    partial void OnOnlyWatchedDevicesChanged(bool value)
+    {
+        AppState.Settings.OnlyWatchedDevices = value;
+        SettingsStore.Save(AppState.Settings);
+        EventsView.Refresh();
+        StatusText = value
+            ? "Mod: sadece takip edilen cihazlar"
+            : "Mod: tüm cihaz olayları";
+    }
+
     partial void OnIsInventoryVisibleChanged(bool value) =>
         InventoryToggleLabel = value ? "Envanteri gizle" : "Envanteri göster";
+
+    public void ApplyOnlyWatchedFromSettings(bool value)
+    {
+        if (OnlyWatchedDevices == value)
+        {
+            EventsView.Refresh();
+            return;
+        }
+
+        OnlyWatchedDevices = value;
+    }
 
     partial void OnSelectedEventChanged(DeviceChangeRecord? value)
     {
@@ -141,6 +200,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         e.IsWatchedMatch = DeviceWatchMatcher.MatchesAny(WatchedDevices, e.Device);
 
+        if (e.Device is not null)
+        {
+            UpdateWatchOnlineState(e.Device, e.Kind == DeviceEventKind.Connected);
+        }
+
+        // Sadece takip modunda: izlenmeyen tak/çıkar/değişim ve sistem gürültüsünü günlüğe yazma.
+        if (OnlyWatchedDevices && !e.IsWatchedMatch)
+        {
+            return;
+        }
+
         lock (_eventsLock)
         {
             Events.Insert(0, e);
@@ -159,33 +229,42 @@ public partial class MainViewModel : ObservableObject, IDisposable
             DisconnectedCount++;
         }
 
-        if (e.Device is not null)
-        {
-            UpdateWatchOnlineState(e.Device, e.Kind == DeviceEventKind.Connected);
-        }
-
         if (e.IsWatchedMatch && e.Kind is DeviceEventKind.Connected or DeviceEventKind.Disconnected)
         {
             e.IsHighlighted = true;
             SelectedEvent = e;
-            StartFlash(e.Device);
+            if (_uiActive)
+            {
+                StartFlash(e.Device);
+            }
+
             var watchName = FindWatchDisplayName(e.Device) ?? e.Title;
             StatusText = $"İzlenen cihaz {e.KindLabel.ToLowerInvariant()}: {watchName}";
             WatchedEventRaised?.Invoke(this, e);
         }
-        else if (e.Kind is DeviceEventKind.Connected or DeviceEventKind.Disconnected && SelectedEvent?.IsWatchedMatch != true)
+        else if (_uiActive &&
+                 !OnlyWatchedDevices &&
+                 e.Kind is DeviceEventKind.Connected or DeviceEventKind.Disconnected &&
+                 SelectedEvent?.IsWatchedMatch != true)
         {
             SelectedEvent = e;
         }
 
-        EventsView.Refresh();
+        if (_uiActive)
+        {
+            EventsView.Refresh();
+        }
+        else
+        {
+            _eventsViewDirty = true;
+        }
     }
 
     private void OnDevicesRefreshed(object? sender, IReadOnlyList<DeviceInfo> devices)
     {
         lock (_devicesLock)
         {
-            _allDevices = devices.ToList();
+            _allDevices = devices as List<DeviceInfo> ?? devices.ToList();
         }
 
         foreach (var watch in WatchedDevices)
@@ -193,7 +272,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             watch.IsOnline = _allDevices.Any(d => DeviceWatchMatcher.Matches(watch, d));
         }
 
-        RebuildCategories();
+        if (_uiActive)
+        {
+            RebuildCategories();
+            _inventoryDirty = false;
+        }
+        else
+        {
+            _inventoryDirty = true;
+        }
     }
 
     private void OnStatusChanged(object? sender, string status) => StatusText = status;
@@ -253,6 +340,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool FilterEvent(object obj)
     {
         if (obj is not DeviceChangeRecord record)
+        {
+            return false;
+        }
+
+        if (OnlyWatchedDevices && !record.IsWatchedMatch)
         {
             return false;
         }

@@ -11,6 +11,8 @@ public sealed class DeviceMonitorService : IDisposable
     private Dictionary<string, DeviceInfo> _snapshot = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _debounceCts;
     private bool _started;
+    private bool _uiActive = true;
+    private string _pendingSource = "startup";
 
     public event EventHandler<DeviceChangeRecord>? ChangeDetected;
     public event EventHandler<IReadOnlyList<DeviceInfo>>? DevicesRefreshed;
@@ -19,6 +21,32 @@ public sealed class DeviceMonitorService : IDisposable
     public DeviceMonitorService()
     {
         _sync = SynchronizationContext.Current;
+    }
+
+    public bool IsUiActive
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _uiActive;
+            }
+        }
+        set
+        {
+            bool becameActive;
+            lock (_gate)
+            {
+                becameActive = value && !_uiActive;
+                _uiActive = value;
+            }
+
+            if (becameActive)
+            {
+                // Pencere açılınca tam envanter + ayrıntı alanları.
+                ScheduleRefresh("ui-activate", immediate: true, forceFull: true);
+            }
+        }
     }
 
     public IReadOnlyList<DeviceInfo> CurrentDevices
@@ -45,7 +73,8 @@ public sealed class DeviceMonitorService : IDisposable
         _started = true;
         RaiseStatus("Cihaz envanteri taranıyor…");
 
-        _snapshot = DeviceEnumerator.Snapshot().ToDictionary(
+        var mode = IsUiActive ? DeviceSnapshotMode.Full : DeviceSnapshotMode.Lean;
+        _snapshot = DeviceEnumerator.Snapshot(mode).ToDictionary(
             kv => kv.Key,
             kv => kv.Value,
             StringComparer.OrdinalIgnoreCase);
@@ -60,6 +89,7 @@ public sealed class DeviceMonitorService : IDisposable
 
         try
         {
+            // WMI yedek kanal: bazı PnP değişimleri WM_DEVICECHANGE üretmez.
             var query = new WqlEventQuery(
                 "SELECT * FROM Win32_DeviceChangeEvent WHERE EventType = 2 OR EventType = 3");
             _watcher = new ManagementEventWatcher(query);
@@ -79,15 +109,10 @@ public sealed class DeviceMonitorService : IDisposable
         }
     }
 
-    public void NotifyOsDeviceChange(string source)
-    {
-        ScheduleRefresh(source);
-    }
+    public void NotifyOsDeviceChange(string source) => ScheduleRefresh(source);
 
-    public void RefreshNow(string source = "manual")
-    {
-        ScheduleRefresh(source, immediate: true);
-    }
+    public void RefreshNow(string source = "manual") =>
+        ScheduleRefresh(source, immediate: true, forceFull: IsUiActive);
 
     private void OnWmiEvent(object sender, EventArrivedEventArgs e)
     {
@@ -99,30 +124,43 @@ public sealed class DeviceMonitorService : IDisposable
             _ => "wmi"
         };
 
+        // Native WM_DEVICECHANGE zaten planlandıysa WMI'yi aynı turda birleştir.
         ScheduleRefresh(source);
     }
 
-    private void ScheduleRefresh(string source, bool immediate = false)
+    private void ScheduleRefresh(string source, bool immediate = false, bool forceFull = false)
     {
         CancellationToken token;
+        var delayMs = immediate ? 0 : 420;
+
         lock (_gate)
         {
+            // Aynı burst içinde gelen ikinci kaynak (WMI+native) mevcut debounce'u uzatır, ekstra tarama açmaz.
+            _pendingSource = MergeSource(_pendingSource, source);
+
             _debounceCts?.Cancel();
             _debounceCts?.Dispose();
             _debounceCts = new CancellationTokenSource();
             token = _debounceCts.Token;
+
+            if (!immediate && source.StartsWith("wmi", StringComparison.OrdinalIgnoreCase))
+            {
+                // Native genelde biraz önce gelir; WMI için kısa ekstra bekleme birleştirmeyi güçlendirir.
+                delayMs = 520;
+            }
         }
 
+        var useFull = forceFull;
         _ = Task.Run(async () =>
         {
             try
             {
-                if (!immediate)
+                if (delayMs > 0)
                 {
-                    await Task.Delay(350, token);
+                    await Task.Delay(delayMs, token);
                 }
 
-                DiffAndPublish(source);
+                DiffAndPublish(_pendingSource, useFull || IsUiActive);
             }
             catch (OperationCanceledException)
             {
@@ -140,9 +178,35 @@ public sealed class DeviceMonitorService : IDisposable
         }, token);
     }
 
-    private void DiffAndPublish(string source)
+    private static string MergeSource(string current, string incoming)
     {
-        var next = DeviceEnumerator.Snapshot().ToDictionary(
+        if (string.IsNullOrWhiteSpace(current) || current == "startup")
+        {
+            return incoming;
+        }
+
+        if (current == incoming)
+        {
+            return current;
+        }
+
+        var hasWin = current.StartsWith("win", StringComparison.OrdinalIgnoreCase) ||
+                     incoming.StartsWith("win", StringComparison.OrdinalIgnoreCase);
+        var hasWmi = current.StartsWith("wmi", StringComparison.OrdinalIgnoreCase) ||
+                     incoming.StartsWith("wmi", StringComparison.OrdinalIgnoreCase);
+
+        if (hasWin && hasWmi)
+        {
+            return "win+wmi";
+        }
+
+        return incoming;
+    }
+
+    private void DiffAndPublish(string source, bool fullSnapshot)
+    {
+        var mode = fullSnapshot ? DeviceSnapshotMode.Full : DeviceSnapshotMode.Lean;
+        var next = DeviceEnumerator.Snapshot(mode).ToDictionary(
             kv => kv.Key,
             kv => kv.Value,
             StringComparer.OrdinalIgnoreCase);
@@ -155,12 +219,12 @@ public sealed class DeviceMonitorService : IDisposable
         {
             added = next.Values
                 .Where(d => !_snapshot.ContainsKey(d.DeviceId))
-                .OrderBy(d => d.Name)
+                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
             removed = _snapshot.Values
                 .Where(d => !next.ContainsKey(d.DeviceId))
-                .OrderBy(d => d.Name)
+                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
             changed = next.Values
@@ -168,6 +232,33 @@ public sealed class DeviceMonitorService : IDisposable
                             !string.Equals(old.Status, d.Status, StringComparison.OrdinalIgnoreCase))
                 .Select(d => (_snapshot[d.DeviceId], d))
                 .ToList();
+
+            // Lean tarama sonrası full alanları koru (aynı DeviceId için).
+            if (mode == DeviceSnapshotMode.Lean)
+            {
+                foreach (var (id, device) in next.ToList())
+                {
+                    if (_snapshot.TryGetValue(id, out var previous) &&
+                        previous.Description is not null)
+                    {
+                        next[id] = new DeviceInfo
+                        {
+                            DeviceId = device.DeviceId,
+                            Name = device.Name,
+                            PnpClass = device.PnpClass,
+                            Manufacturer = device.Manufacturer,
+                            Description = previous.Description,
+                            Status = device.Status,
+                            Service = previous.Service,
+                            ClassGuid = previous.ClassGuid,
+                            HardwareIds = previous.HardwareIds,
+                            VendorId = device.VendorId,
+                            ProductId = device.ProductId,
+                            IsPresent = true
+                        };
+                    }
+                }
+            }
 
             _snapshot = next;
         }
@@ -203,7 +294,7 @@ public sealed class DeviceMonitorService : IDisposable
         }
 
         RaiseDevices();
-        RaiseStatus($"Canlı izleme açık · {_snapshot.Count} cihaz · son: {DateTime.Now:HH:mm:ss}");
+        RaiseStatus($"Canlı izleme açık · {next.Count} cihaz · son: {DateTime.Now:HH:mm:ss}");
     }
 
     private static string BuildDetail(DeviceInfo device, string action)

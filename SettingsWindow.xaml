@@ -2,8 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Ayarlar — Device Pulse"
-        Height="420"
-        Width="420"
+        Height="480"
+        Width="440"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource BgBrush}"
@@ -49,8 +49,14 @@
                           AutomationProperties.Name="Tepside başla"/>
                 <CheckBox Content="İzlenen cihaz olaylarında tepsi bildirimi"
                           IsChecked="{Binding NotifyWatchedEvents}"
+                          Margin="0,0,0,14"
                           HorizontalAlignment="Left"
                           AutomationProperties.Name="Tepsi bildirimi"/>
+                <CheckBox Content="Sadece takip edilenleri izle"
+                          IsChecked="{Binding OnlyWatchedDevices}"
+                          HorizontalAlignment="Left"
+                          ToolTip="Açıkken olay günlüğüne yalnızca İzle listesindeki cihazlar düşer."
+                          AutomationProperties.Name="Sadece takip edilenleri izle"/>
             </StackPanel>
         </Border>
 

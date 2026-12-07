@@ -5,14 +5,22 @@ namespace DevicePulse.Services;
 
 public static class DeviceEnumerator
 {
-    private const string Query =
+    private const string LeanQuery =
+        "SELECT DeviceID, Name, PNPClass, Manufacturer, Status, PNPDeviceID, Present FROM Win32_PnPEntity";
+
+    private const string FullQuery =
         "SELECT DeviceID, Name, PNPClass, Manufacturer, Description, Status, Service, ClassGuid, PNPDeviceID, Present, HardwareID FROM Win32_PnPEntity";
 
-    public static IReadOnlyDictionary<string, DeviceInfo> Snapshot()
+    public static IReadOnlyDictionary<string, DeviceInfo> Snapshot(DeviceSnapshotMode mode = DeviceSnapshotMode.Full)
     {
         var map = new Dictionary<string, DeviceInfo>(StringComparer.OrdinalIgnoreCase);
+        var query = mode == DeviceSnapshotMode.Lean ? LeanQuery : FullQuery;
 
-        using var searcher = new ManagementObjectSearcher(Query);
+        using var searcher = new ManagementObjectSearcher(query);
+        searcher.Options.Rewindable = false;
+        searcher.Options.ReturnImmediately = true;
+        searcher.Options.Timeout = TimeSpan.FromSeconds(15);
+
         using var results = searcher.Get();
 
         foreach (ManagementObject mo in results)
@@ -33,7 +41,19 @@ public static class DeviceEnumerator
 
                 var pnpId = mo["PNPDeviceID"]?.ToString() ?? deviceId;
                 var (vid, pid) = UsbIdParser.TryParse(pnpId);
-                var hardwareIds = ReadHardwareIds(mo["HardwareID"]);
+
+                string? hardwareIds = null;
+                string? description = null;
+                string? service = null;
+                string? classGuid = null;
+
+                if (mode == DeviceSnapshotMode.Full)
+                {
+                    hardwareIds = ReadHardwareIds(mo["HardwareID"]);
+                    description = mo["Description"]?.ToString();
+                    service = mo["Service"]?.ToString();
+                    classGuid = mo["ClassGuid"]?.ToString();
+                }
 
                 map[deviceId] = new DeviceInfo
                 {
@@ -41,10 +61,10 @@ public static class DeviceEnumerator
                     Name = mo["Name"]?.ToString() ?? "Bilinmeyen cihaz",
                     PnpClass = mo["PNPClass"]?.ToString(),
                     Manufacturer = mo["Manufacturer"]?.ToString(),
-                    Description = mo["Description"]?.ToString(),
+                    Description = description,
                     Status = mo["Status"]?.ToString(),
-                    Service = mo["Service"]?.ToString(),
-                    ClassGuid = mo["ClassGuid"]?.ToString(),
+                    Service = service,
+                    ClassGuid = classGuid,
                     HardwareIds = hardwareIds,
                     VendorId = vid,
                     ProductId = pid,

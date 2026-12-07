@@ -25,6 +25,9 @@ public partial class SettingsViewModel : ObservableObject
     private bool _notifyWatchedEvents = true;
 
     [ObservableProperty]
+    private bool _onlyWatchedDevices;
+
+    [ObservableProperty]
     private string _statusMessage = string.Empty;
 
     public SettingsViewModel(AppSettings settings, Action? onSaved = null)
@@ -35,6 +38,7 @@ public partial class SettingsViewModel : ObservableObject
         CloseToTray = settings.CloseToTray;
         StartMinimizedToTray = settings.StartMinimizedToTray;
         NotifyWatchedEvents = settings.NotifyWatchedEvents;
+        OnlyWatchedDevices = settings.OnlyWatchedDevices;
     }
 
     partial void OnStartWithWindowsChanged(bool value)
@@ -54,7 +58,8 @@ public partial class SettingsViewModel : ObservableObject
             MinimizeToTray = MinimizeToTray,
             CloseToTray = CloseToTray,
             StartMinimizedToTray = StartMinimizedToTray,
-            NotifyWatchedEvents = NotifyWatchedEvents
+            NotifyWatchedEvents = NotifyWatchedEvents,
+            OnlyWatchedDevices = OnlyWatchedDevices
         };
 
         try

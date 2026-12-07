@@ -81,6 +81,9 @@
                              ToolTip="İsim, üretici, VID/PID veya Device ID ara"/>
                     <CheckBox Content="Sadece USB" IsChecked="{Binding OnlyUsb}" Margin="14,0,0,0"/>
                     <CheckBox Content="Sadece anlamlı olaylar" IsChecked="{Binding OnlyInteresting}"/>
+                    <CheckBox Content="Sadece takip edilenler"
+                              IsChecked="{Binding OnlyWatchedDevices}"
+                              ToolTip="Olay günlüğünde yalnızca izlediğin cihazlar görünsün"/>
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal">

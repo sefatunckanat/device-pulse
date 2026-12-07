@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         _viewModel.WatchedEventRaised += OnWatchedEventRaised;
 
         Loaded += OnLoaded;
+        IsVisibleChanged += OnIsVisibleChanged;
         StateChanged += OnStateChanged;
         Closing += OnClosing;
         Closed += OnClosed;
@@ -54,6 +55,22 @@ public partial class MainWindow : Window
         if (AppState.LaunchedInBackground || AppState.Settings.StartMinimizedToTray)
         {
             HideToTray(showTip: false);
+        }
+        else
+        {
+            _viewModel.SetUiActive(true);
+        }
+    }
+
+    private void OnIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (IsVisible && WindowState != WindowState.Minimized)
+        {
+            _viewModel.SetUiActive(true);
+        }
+        else if (!IsVisible)
+        {
+            _viewModel.SetUiActive(false);
         }
     }
 
@@ -140,6 +157,7 @@ public partial class MainWindow : Window
         _suppressStateHandler = true;
         try
         {
+            _viewModel.SetUiActive(false);
             _tray.HideToTray(showTip);
             WindowState = WindowState.Normal;
         }
@@ -199,7 +217,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        _settingsWindow = new SettingsWindow
+        _settingsWindow = new SettingsWindow(settings =>
+        {
+            _viewModel.ApplyOnlyWatchedFromSettings(settings.OnlyWatchedDevices);
+        })
         {
             Owner = IsVisible ? this : null
         };
